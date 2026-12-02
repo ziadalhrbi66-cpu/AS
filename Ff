@@ -1,0 +1,1008 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+local MM2_ICON_ID = "rbxassetid://12246041787"
+
+local Config = {
+    RoleESP = true,
+    Aimbot = false,
+    AutoDoubleJump = true,
+    SpeedGlitch = false,
+    AutoCoins = false,
+    GlitchPower = 85,
+    WalkSpeed = 16,
+    JumpPower = 50
+}
+
+local RoleColors = {
+    Murderer = Color3.fromRGB(255, 55, 55),
+    Sheriff = Color3.fromRGB(55, 145, 255),
+    Innocent = Color3.fromRGB(50, 255, 110)
+}
+
+local function getHumanoid()
+    local char = LocalPlayer.Character
+    return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRoot()
+    local char = LocalPlayer.Character
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function isPlayerPart(inst)
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr.Character and inst:IsDescendantOf(plr.Character) then
+            return true
+        end
+    end
+    return false
+end
+
+local function getPlayerRole(plr)
+    for _, container in ipairs({plr.Character, plr:FindFirstChild("Backpack")}) do
+        if container then
+            for _, item in ipairs(container:GetChildren()) do
+                if item:IsA("Tool") then
+                    local n = item.Name:lower()
+                    if n:find("knife") then
+                        return "Murderer"
+                    elseif n:find("gun") or n:find("revolver") then
+                        return "Sheriff"
+                    end
+                end
+            end
+        end
+    end
+    return "Innocent"
+end
+
+local function clearESP()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            local hl = plr.Character:FindFirstChild("JksarXHighlight")
+            if hl then
+                hl:Destroy()
+            end
+        end
+    end
+end
+
+local function applyHighlight(plr, char)
+    if not plr or plr == LocalPlayer or not char then
+        return
+    end
+    local existing = char:FindFirstChild("JksarXHighlight")
+    if not Config.RoleESP then
+        if existing then
+            existing:Destroy()
+        end
+        return
+    end
+    local hl = existing
+    if not hl or not hl:IsA("Highlight") then
+        if existing then
+            existing:Destroy()
+        end
+        hl = Instance.new("Highlight")
+        hl.Name = "JksarXHighlight"
+        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        hl.FillTransparency = 0.55
+        hl.OutlineTransparency = 0
+        hl.Adornee = char
+        hl.Parent = char
+    end
+    local c = RoleColors[getPlayerRole(plr)] or RoleColors.Innocent
+    hl.FillColor = c
+    hl.OutlineColor = c
+end
+
+local function refreshESP()
+    if not Config.RoleESP then
+        clearESP()
+        return
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            pcall(applyHighlight, plr, plr.Character)
+        end
+    end
+end
+
+local function watchPlayer(plr)
+    if plr == LocalPlayer then
+        return
+    end
+    if plr.Character then
+        task.spawn(function()
+            plr.Character:WaitForChild("HumanoidRootPart", 5)
+            pcall(applyHighlight, plr, plr.Character)
+        end)
+    end
+    plr.CharacterAdded:Connect(function(char)
+        task.spawn(function()
+            char:WaitForChild("HumanoidRootPart", 5)
+            pcall(applyHighlight, plr, char)
+        end)
+    end)
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+    watchPlayer(plr)
+end
+Players.PlayerAdded:Connect(watchPlayer)
+
+RunService.Heartbeat:Connect(function()
+    if Config.RoleESP then
+        refreshESP()
+    else
+        clearESP()
+    end
+end)
+
+local function findNearestMurdererHead()
+    local hrp = getRoot()
+    if not hrp then
+        return nil
+    end
+    local bestHead, bestDist = nil, math.huge
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and getPlayerRole(plr) == "Murderer" and plr.Character then
+            local head = plr.Character:FindFirstChild("Head")
+            local root = plr.Character:FindFirstChild("HumanoidRootPart")
+            local hum = plr.Character:FindFirstChildOfClass("Humanoid")
+            if head and root and hum and hum.Health > 0 then
+                local d = (root.Position - hrp.Position).Magnitude
+                if d < bestDist then
+                    bestDist = d
+                    bestHead = head
+                end
+            end
+        end
+    end
+    return bestHead
+end
+
+local function playerHasGun()
+    for _, c in ipairs({LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack")}) do
+        if c then
+            for _, item in ipairs(c:GetChildren()) do
+                if item:IsA("Tool") then
+                    local n = item.Name:lower()
+                    if n:find("gun") or n:find("revolver") then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function resetVelocity(hrp)
+    if not hrp then
+        return
+    end
+    pcall(function()
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+    end)
+end
+
+local function setCharCollide(char, state)
+    local saved = {}
+    if not char then
+        return saved
+    end
+    for _, bp in ipairs(char:GetDescendants()) do
+        if bp:IsA("BasePart") then
+            table.insert(saved, {bp, bp.CanCollide})
+            bp.CanCollide = state
+        end
+    end
+    return saved
+end
+
+local function restoreCharCollide(saved)
+    for _, entry in ipairs(saved) do
+        local part, oldState = entry[1], entry[2]
+        if part and part.Parent then
+            pcall(function()
+                part.CanCollide = oldState
+            end)
+        end
+    end
+end
+
+local function touchPart(hrp, part)
+    if not hrp or not part or not part.Parent then
+        return
+    end
+    if typeof(firetouchinterest) == "function" then
+        pcall(function()
+            firetouchinterest(hrp, part, 0)
+            task.wait(0.015)
+            firetouchinterest(hrp, part, 1)
+        end)
+    end
+end
+
+local function safeGrabGun()
+    local hrp = getRoot()
+    local hum = getHumanoid()
+    if not hrp or not hum then
+        return
+    end
+
+    local targets, seen = {}, {}
+    local function addTarget(p)
+        if p and p:IsA("BasePart") and p.Parent and not seen[p] then
+            seen[p] = true
+            table.insert(targets, p)
+        end
+    end
+
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if not isPlayerPart(obj) then
+            local n = obj.Name:lower()
+            if obj:IsA("Tool") and (n:find("gun") or n:find("revolver") or n:find("dropped")) then
+                pcall(function()
+                    obj.Parent = LocalPlayer.Backpack
+                    hum:EquipTool(obj)
+                end)
+                addTarget(obj:FindFirstChild("Handle") or obj:FindFirstChildWhichIsA("BasePart"))
+            elseif obj:IsA("BasePart") and (n:find("gun") or n:find("revolver") or n:find("gunpickup")) then
+                addTarget(obj)
+            end
+        end
+    end
+
+    if playerHasGun() then
+        resetVelocity(hrp)
+        return
+    end
+
+    table.sort(targets, function(a, b)
+        return (a.Position - hrp.Position).Magnitude < (b.Position - hrp.Position).Magnitude
+    end)
+
+    for _, part in ipairs(targets) do
+        touchPart(hrp, part)
+    end
+
+    task.wait(0.03)
+    if playerHasGun() then
+        resetVelocity(hrp)
+        return
+    end
+
+    local originCFrame = hrp.CFrame
+    local originCam = Camera and Camera.CFrame
+    local savedCollide = setCharCollide(LocalPlayer.Character, false)
+    resetVelocity(hrp)
+
+    for _, part in ipairs(targets) do
+        if part and part.Parent and not playerHasGun() then
+            pcall(function()
+                resetVelocity(hrp)
+                hrp.CFrame = part.CFrame * CFrame.new(0, 1.0, 0)
+                resetVelocity(hrp)
+                touchPart(hrp, part)
+            end)
+            task.wait(0.035)
+        end
+    end
+
+    resetVelocity(hrp)
+    pcall(function()
+        hrp.CFrame = originCFrame
+        resetVelocity(hrp)
+        if Camera and originCam then
+            Camera.CFrame = originCam
+        end
+    end)
+    restoreCharCollide(savedCollide)
+end
+
+local function collectCoinsStep()
+    local hrp = getRoot()
+    if not hrp then
+        return
+    end
+
+    local coinParts = {}
+    for _, obj in ipairs(workspace:GetDescendants()) do
+        if not Config.AutoCoins then
+            break
+        end
+        if obj:IsA("BasePart") and not isPlayerPart(obj) and obj.Parent then
+            local n = obj.Name:lower()
+            if n:find("coin") or (obj.Parent:IsA("Model") and obj.Parent.Name:lower():find("coin")) then
+                table.insert(coinParts, obj)
+            end
+        end
+    end
+
+    if #coinParts == 0 then
+        return
+    end
+
+    table.sort(coinParts, function(a, b)
+        return (a.Position - hrp.Position).Magnitude < (b.Position - hrp.Position).Magnitude
+    end)
+
+    if typeof(firetouchinterest) == "function" then
+        for i = 1, math.min(#coinParts, 12) do
+            if not Config.AutoCoins then
+                break
+            end
+            touchPart(hrp, coinParts[i])
+        end
+        return
+    end
+
+    local originCFrame = hrp.CFrame
+    local savedCollide = setCharCollide(LocalPlayer.Character, false)
+    resetVelocity(hrp)
+
+    for i = 1, math.min(#coinParts, 8) do
+        if not Config.AutoCoins then
+            break
+        end
+        local coin = coinParts[i]
+        if coin and coin.Parent and (coin.Position - hrp.Position).Magnitude < 280 then
+            pcall(function()
+                resetVelocity(hrp)
+                hrp.CFrame = coin.CFrame * CFrame.new(0, 0.8, 0)
+                resetVelocity(hrp)
+            end)
+            task.wait(0.025)
+        end
+    end
+
+    resetVelocity(hrp)
+    pcall(function()
+        hrp.CFrame = originCFrame
+        resetVelocity(hrp)
+    end)
+    restoreCharCollide(savedCollide)
+end
+
+local function safeKillAll()
+    local hrp = getRoot()
+    local hum = getHumanoid()
+    if not hrp or not hum then
+        return
+    end
+
+    local originCFrame = hrp.CFrame
+    local tool = (LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool"))
+        or (LocalPlayer.Backpack and LocalPlayer.Backpack:FindFirstChildOfClass("Tool"))
+
+    if tool and tool.Parent ~= LocalPlayer.Character then
+        pcall(function()
+            hum:EquipTool(tool)
+        end)
+    end
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and plr.Character then
+            local tRoot = plr.Character:FindFirstChild("HumanoidRootPart")
+            local tHum = plr.Character:FindFirstChildOfClass("Humanoid")
+            if tRoot and tHum and tHum.Health > 0 then
+                pcall(function()
+                    resetVelocity(hrp)
+                    hrp.CFrame = tRoot.CFrame * CFrame.new(0, 0, 2)
+                    resetVelocity(hrp)
+                    if tool then
+                        tool:Activate()
+                    end
+                end)
+                task.wait(0.1)
+            end
+        end
+    end
+
+    resetVelocity(hrp)
+    pcall(function()
+        hrp.CFrame = originCFrame
+        resetVelocity(hrp)
+    end)
+end
+
+task.spawn(function()
+    while task.wait(0.18) do
+        if Config.AutoCoins and getRoot() then
+            pcall(collectCoinsStep)
+        end
+    end
+end)
+
+local canDoubleJump, usedDoubleJump, glitchTimer = false, false, 0
+
+local function attachCharacter(char)
+    local hum = char:WaitForChild("Humanoid", 5)
+    if not hum then
+        return
+    end
+    canDoubleJump, usedDoubleJump, glitchTimer = false, false, 0
+    hum.StateChanged:Connect(function(_, newState)
+        if newState == Enum.HumanoidStateType.Landed or newState == Enum.HumanoidStateType.Running then
+            canDoubleJump, usedDoubleJump = false, false
+        elseif newState == Enum.HumanoidStateType.Jumping and Config.SpeedGlitch then
+            glitchTimer = 0.22
+        elseif newState == Enum.HumanoidStateType.Freefall then
+            canDoubleJump = true
+        end
+    end)
+end
+
+if LocalPlayer.Character then
+    attachCharacter(LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(attachCharacter)
+
+UserInputService.JumpRequest:Connect(function()
+    local hum = getHumanoid()
+    if not hum then
+        return
+    end
+    if Config.SpeedGlitch then
+        glitchTimer = 0.22
+    end
+    if Config.AutoDoubleJump and canDoubleJump and not usedDoubleJump then
+        usedDoubleJump = true
+        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        hum.Jump = true
+    end
+end)
+
+RunService.RenderStepped:Connect(function(dt)
+    local hum = getHumanoid()
+    local hrp = getRoot()
+
+    if hum then
+        hum.UseJumpPower = true
+        hum.WalkSpeed = Config.WalkSpeed
+        hum.JumpPower = Config.JumpPower
+    end
+
+    if Config.SpeedGlitch and hum and hrp then
+        if glitchTimer > 0 then
+            glitchTimer = math.max(0, glitchTimer - dt)
+        end
+        local st = hum:GetState()
+        if glitchTimer > 0 or st == Enum.HumanoidStateType.Jumping or st == Enum.HumanoidStateType.Freefall then
+            local md = hum.MoveDirection
+            if md.Magnitude > 0.05 then
+                local fd = Vector3.new(md.X, 0, md.Z).Unit
+                hrp.AssemblyLinearVelocity = Vector3.new(
+                    fd.X * Config.GlitchPower,
+                    hrp.AssemblyLinearVelocity.Y,
+                    fd.Z * Config.GlitchPower
+                )
+            end
+        end
+    end
+
+    if Config.Aimbot then
+        local targetHead = findNearestMurdererHead()
+        if targetHead and Camera then
+            Camera.CFrame = Camera.CFrame:Lerp(CFrame.lookAt(Camera.CFrame.Position, targetHead.Position), 0.45)
+        end
+    end
+end)
+
+local playerGui = LocalPlayer:WaitForChild("PlayerGui")
+if playerGui:FindFirstChild("JksarXHubUI") then
+    playerGui.JksarXHubUI:Destroy()
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "JksarXHubUI"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.DisplayOrder = 999
+screenGui.Parent = playerGui
+
+local mainWindow = Instance.new("Frame")
+mainWindow.Name = "MainWindow"
+mainWindow.Size = UDim2.new(0, 560, 0, 360)
+mainWindow.Position = UDim2.new(0.5, -280, 0.5, -180)
+mainWindow.BackgroundColor3 = Color3.fromRGB(38, 41, 48)
+mainWindow.Visible = true
+mainWindow.Active = true
+mainWindow.Draggable = true
+mainWindow.ZIndex = 10
+mainWindow.Parent = screenGui
+Instance.new("UICorner", mainWindow).CornerRadius = UDim.new(0, 16)
+local mainStroke = Instance.new("UIStroke", mainWindow)
+mainStroke.Color = Color3.fromRGB(165, 170, 180)
+mainStroke.Thickness = 2
+
+local openSquare = Instance.new("ImageButton")
+openSquare.Name = "MM2SquareToggle"
+openSquare.Size = UDim2.new(0, 74, 0, 74)
+openSquare.Position = UDim2.new(0, 18, 0.5, -37)
+openSquare.BackgroundColor3 = Color3.fromRGB(58, 62, 70)
+openSquare.Image = MM2_ICON_ID
+openSquare.ScaleType = Enum.ScaleType.Crop
+openSquare.Visible = false
+openSquare.Active = true
+openSquare.Draggable = true
+openSquare.ZIndex = 20
+openSquare.Parent = screenGui
+Instance.new("UICorner", openSquare).CornerRadius = UDim.new(0, 14)
+local openSquareStroke = Instance.new("UIStroke", openSquare)
+openSquareStroke.Color = Color3.fromRGB(190, 195, 204)
+openSquareStroke.Thickness = 2.2
+
+local squareTag = Instance.new("TextLabel")
+squareTag.Size = UDim2.new(1, 0, 0, 20)
+squareTag.Position = UDim2.new(0, 0, 1, -20)
+squareTag.BackgroundColor3 = Color3.fromRGB(42, 45, 52)
+squareTag.BackgroundTransparency = 0.1
+squareTag.Text = "MM2"
+squareTag.TextColor3 = Color3.fromRGB(238, 241, 245)
+squareTag.Font = Enum.Font.GothamBold
+squareTag.TextSize = 11
+squareTag.ZIndex = 21
+squareTag.Parent = openSquare
+Instance.new("UICorner", squareTag).CornerRadius = UDim.new(0, 6)
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 46)
+header.BackgroundColor3 = Color3.fromRGB(64, 69, 79)
+header.BorderSizePixel = 0
+header.ZIndex = 12
+header.Parent = mainWindow
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 16)
+
+local brandLabel = Instance.new("TextLabel")
+brandLabel.Size = UDim2.new(0, 145, 1, 0)
+brandLabel.Position = UDim2.new(0, 16, 0, 0)
+brandLabel.BackgroundTransparency = 1
+brandLabel.Text = "Jksar X hub"
+brandLabel.TextColor3 = Color3.fromRGB(242, 244, 248)
+brandLabel.Font = Enum.Font.GothamBlack
+brandLabel.TextSize = 18
+brandLabel.TextXAlignment = Enum.TextXAlignment.Left
+brandLabel.ZIndex = 13
+brandLabel.Parent = header
+
+local modeBadge = Instance.new("TextLabel")
+modeBadge.Size = UDim2.new(0, 200, 0, 28)
+modeBadge.Position = UDim2.new(0, 166, 0.5, -14)
+modeBadge.BackgroundColor3 = Color3.fromRGB(48, 52, 60)
+modeBadge.Text = "MM2 / MMV  |  Mobile & PC"
+modeBadge.TextColor3 = Color3.fromRGB(220, 224, 230)
+modeBadge.Font = Enum.Font.GothamBold
+modeBadge.TextSize = 12
+modeBadge.ZIndex = 13
+modeBadge.Parent = header
+Instance.new("UICorner", modeBadge).CornerRadius = UDim.new(0, 8)
+local badgeStroke = Instance.new("UIStroke", modeBadge)
+badgeStroke.Color = Color3.fromRGB(155, 160, 170)
+badgeStroke.Thickness = 1.2
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 34, 0, 34)
+closeBtn.Position = UDim2.new(1, -44, 0.5, -17)
+closeBtn.BackgroundColor3 = Color3.fromRGB(175, 180, 190)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.fromRGB(32, 35, 41)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 15
+closeBtn.ZIndex = 14
+closeBtn.Parent = header
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 9)
+
+closeBtn.MouseButton1Click:Connect(function()
+    mainWindow.Visible = false
+    openSquare.Visible = true
+end)
+
+openSquare.MouseButton1Click:Connect(function()
+    mainWindow.Visible = true
+    openSquare.Visible = false
+end)
+
+local navPanel = Instance.new("ScrollingFrame")
+navPanel.Size = UDim2.new(0, 148, 1, -60)
+navPanel.Position = UDim2.new(0, 10, 0, 52)
+navPanel.BackgroundColor3 = Color3.fromRGB(45, 49, 57)
+navPanel.BorderSizePixel = 0
+navPanel.ScrollBarThickness = 4
+navPanel.ScrollBarImageColor3 = Color3.fromRGB(165, 170, 180)
+navPanel.CanvasSize = UDim2.new(0, 0, 0, 280)
+navPanel.ZIndex = 12
+navPanel.Parent = mainWindow
+Instance.new("UICorner", navPanel).CornerRadius = UDim.new(0, 12)
+local navStroke = Instance.new("UIStroke", navPanel)
+navStroke.Color = Color3.fromRGB(130, 135, 145)
+navStroke.Thickness = 1.4
+
+local bodyPanel = Instance.new("ScrollingFrame")
+bodyPanel.Size = UDim2.new(1, -174, 1, -60)
+bodyPanel.Position = UDim2.new(0, 164, 0, 52)
+bodyPanel.BackgroundColor3 = Color3.fromRGB(52, 56, 65)
+bodyPanel.BorderSizePixel = 0
+bodyPanel.ScrollBarThickness = 5
+bodyPanel.ScrollBarImageColor3 = Color3.fromRGB(185, 190, 200)
+bodyPanel.CanvasSize = UDim2.new(0, 0, 0, 300)
+bodyPanel.ZIndex = 12
+bodyPanel.Parent = mainWindow
+Instance.new("UICorner", bodyPanel).CornerRadius = UDim.new(0, 12)
+local bodyStroke = Instance.new("UIStroke", bodyPanel)
+bodyStroke.Color = Color3.fromRGB(135, 140, 150)
+bodyStroke.Thickness = 1.4
+
+local pages, pageHeights, navItems = {}, {}, {}
+local tabOrder = {}
+
+local function syncCanvas(tabName)
+    bodyPanel.CanvasSize = UDim2.new(0, 0, 0, (pageHeights[tabName] or 260) + 24)
+    bodyPanel.CanvasPosition = Vector2.new(0, 0)
+end
+
+local function selectTab(tabName)
+    for _, name in ipairs(tabOrder) do
+        local isSelected = (name == tabName)
+        local frameObj = pages[name]
+        local entry = navItems[name]
+        if frameObj then
+            frameObj.Visible = isSelected
+        end
+        if entry then
+            if isSelected then
+                entry.button.BackgroundColor3 = Color3.fromRGB(185, 190, 200)
+                entry.button.TextColor3 = Color3.fromRGB(30, 33, 39)
+                entry.stroke.Color = Color3.fromRGB(220, 224, 230)
+            else
+                entry.button.BackgroundColor3 = Color3.fromRGB(68, 73, 84)
+                entry.button.TextColor3 = Color3.fromRGB(225, 229, 235)
+                entry.stroke.Color = Color3.fromRGB(125, 130, 140)
+            end
+        end
+    end
+    syncCanvas(tabName)
+end
+
+local function addPageBlock(tabName, height, gap)
+    local cur = pageHeights[tabName] or 0
+    local yPos = (cur == 0) and 8 or (cur + (gap or 10))
+    pageHeights[tabName] = yPos + height
+    return yPos
+end
+
+local function makeTab(tabName)
+    local idx = #tabOrder
+    table.insert(tabOrder, tabName)
+
+    local page = Instance.new("Frame")
+    page.Name = tabName .. "Page"
+    page.Size = UDim2.new(1, -16, 0, 320)
+    page.Position = UDim2.new(0, 8, 0, 0)
+    page.BackgroundTransparency = 1
+    page.Visible = false
+    page.ZIndex = 13
+    page.Parent = bodyPanel
+
+    pages[tabName] = page
+    pageHeights[tabName] = 0
+
+    local btnY = 8 + idx * 45
+
+    local navBtn = Instance.new("TextButton")
+    navBtn.Size = UDim2.new(1, -14, 0, 38)
+    navBtn.Position = UDim2.new(0, 7, 0, btnY)
+    navBtn.BackgroundColor3 = Color3.fromRGB(68, 73, 84)
+    navBtn.TextColor3 = Color3.fromRGB(225, 229, 235)
+    navBtn.Font = Enum.Font.GothamBold
+    navBtn.TextSize = 13
+    navBtn.Text = tabName
+    navBtn.ZIndex = 14
+    navBtn.Parent = navPanel
+    Instance.new("UICorner", navBtn).CornerRadius = UDim.new(0, 9)
+    local nStroke = Instance.new("UIStroke", navBtn)
+    nStroke.Color = Color3.fromRGB(125, 130, 140)
+    nStroke.Thickness = 1.3
+
+    navPanel.CanvasSize = UDim2.new(0, 0, 0, btnY + 48)
+    navItems[tabName] = {button = navBtn, stroke = nStroke}
+
+    navBtn.MouseButton1Click:Connect(function()
+        selectTab(tabName)
+    end)
+
+    return page
+end
+
+local function makeSection(parent, tabName, headingText)
+    local yPos = addPageBlock(tabName, 28, 8)
+    local banner = Instance.new("Frame")
+    banner.Size = UDim2.new(1, 0, 0, 28)
+    banner.Position = UDim2.new(0, 0, 0, yPos)
+    banner.BackgroundColor3 = Color3.fromRGB(76, 82, 94)
+    banner.ZIndex = 14
+    banner.Parent = parent
+    Instance.new("UICorner", banner).CornerRadius = UDim.new(0, 8)
+
+    local heading = Instance.new("TextLabel")
+    heading.Size = UDim2.new(1, -16, 1, 0)
+    heading.Position = UDim2.new(0, 10, 0, 0)
+    heading.BackgroundTransparency = 1
+    heading.Text = headingText
+    heading.TextColor3 = Color3.fromRGB(242, 244, 248)
+    heading.Font = Enum.Font.GothamBold
+    heading.TextSize = 13
+    heading.TextXAlignment = Enum.TextXAlignment.Left
+    heading.ZIndex = 15
+    heading.Parent = banner
+end
+
+local function paintButton(btn, isActive)
+    btn.BackgroundColor3 = isActive and Color3.fromRGB(20, 22, 26) or Color3.fromRGB(22, 163, 74)
+    btn.TextColor3 = Color3.fromRGB(245, 247, 250)
+end
+
+local function makeCardBase(parent, tabName)
+    local yPos = addPageBlock(tabName, 62, 10)
+    local card = Instance.new("Frame")
+    card.Size = UDim2.new(1, 0, 0, 62)
+    card.Position = UDim2.new(0, 0, 0, yPos)
+    card.BackgroundColor3 = Color3.fromRGB(62, 67, 77)
+    card.ZIndex = 14
+    card.Parent = parent
+    Instance.new("UICorner", card).CornerRadius = UDim.new(0, 10)
+    local cStroke = Instance.new("UIStroke", card)
+    cStroke.Color = Color3.fromRGB(145, 150, 160)
+    cStroke.Thickness = 1.3
+    return card
+end
+
+local function makeInfoCard(parent, tabName, titleText, valueText)
+    local card = makeCardBase(parent, tabName)
+
+    local titleLbl = Instance.new("TextLabel")
+    titleLbl.Size = UDim2.new(1, -170, 0, 22)
+    titleLbl.Position = UDim2.new(0, 12, 0, 9)
+    titleLbl.BackgroundTransparency = 1
+    titleLbl.Text = titleText
+    titleLbl.TextColor3 = Color3.fromRGB(240, 242, 246)
+    titleLbl.Font = Enum.Font.GothamBold
+    titleLbl.TextSize = 13
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    titleLbl.ZIndex = 15
+    titleLbl.Parent = card
+
+    local descLbl = Instance.new("TextLabel")
+    descLbl.Size = UDim2.new(1, -170, 0, 20)
+    descLbl.Position = UDim2.new(0, 12, 0, 32)
+    descLbl.BackgroundTransparency = 1
+    descLbl.Text = "Jksar X hub"
+    descLbl.TextColor3 = Color3.fromRGB(185, 190, 200)
+    descLbl.Font = Enum.Font.Gotham
+    descLbl.TextSize = 11
+    descLbl.TextXAlignment = Enum.TextXAlignment.Left
+    descLbl.ZIndex = 15
+    descLbl.Parent = card
+
+    local badge = Instance.new("TextLabel")
+    badge.Size = UDim2.new(0, 152, 0, 36)
+    badge.Position = UDim2.new(1, -162, 0.5, -18)
+    badge.BackgroundColor3 = Color3.fromRGB(44, 48, 56)
+    badge.Text = valueText
+    badge.TextColor3 = Color3.fromRGB(240, 242, 246)
+    badge.Font = Enum.Font.GothamBold
+    badge.TextSize = 12
+    badge.ZIndex = 15
+    badge.Parent = card
+    Instance.new("UICorner", badge).CornerRadius = UDim.new(0, 9)
+end
+
+local function makeToggle(parent, tabName, labelText, subText, configKey, callback)
+    local card = makeCardBase(parent, tabName)
+
+    local titleLbl = Instance.new("TextLabel")
+    titleLbl.Size = UDim2.new(1, -104, 0, 22)
+    titleLbl.Position = UDim2.new(0, 12, 0, 9)
+    titleLbl.BackgroundTransparency = 1
+    titleLbl.Text = labelText
+    titleLbl.TextColor3 = Color3.fromRGB(242, 244, 248)
+    titleLbl.Font = Enum.Font.GothamBold
+    titleLbl.TextSize = 13
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    titleLbl.ZIndex = 15
+    titleLbl.Parent = card
+
+    local descLbl = Instance.new("TextLabel")
+    descLbl.Size = UDim2.new(1, -104, 0, 20)
+    descLbl.Position = UDim2.new(0, 12, 0, 32)
+    descLbl.BackgroundTransparency = 1
+    descLbl.Text = subText
+    descLbl.TextColor3 = Color3.fromRGB(185, 190, 200)
+    descLbl.Font = Enum.Font.Gotham
+    descLbl.TextSize = 11
+    descLbl.TextXAlignment = Enum.TextXAlignment.Left
+    descLbl.ZIndex = 15
+    descLbl.Parent = card
+
+    local toggleBtn = Instance.new("TextButton")
+    toggleBtn.Size = UDim2.new(0, 82, 0, 36)
+    toggleBtn.Position = UDim2.new(1, -92, 0.5, -18)
+    toggleBtn.Font = Enum.Font.GothamBold
+    toggleBtn.TextSize = 12
+    toggleBtn.ZIndex = 16
+    toggleBtn.Parent = card
+    Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 9)
+
+    local function refreshBtn()
+        paintButton(toggleBtn, Config[configKey])
+        toggleBtn.Text = Config[configKey] and "ON" or "OFF"
+    end
+    refreshBtn()
+
+    toggleBtn.MouseButton1Click:Connect(function()
+        Config[configKey] = not Config[configKey]
+        refreshBtn()
+        if callback then
+            callback(Config[configKey])
+        end
+    end)
+end
+
+local function makeAction(parent, tabName, labelText, subText, btnText, handler)
+    local card = makeCardBase(parent, tabName)
+
+    local titleLbl = Instance.new("TextLabel")
+    titleLbl.Size = UDim2.new(1, -112, 0, 22)
+    titleLbl.Position = UDim2.new(0, 12, 0, 9)
+    titleLbl.BackgroundTransparency = 1
+    titleLbl.Text = labelText
+    titleLbl.TextColor3 = Color3.fromRGB(242, 244, 248)
+    titleLbl.Font = Enum.Font.GothamBold
+    titleLbl.TextSize = 13
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    titleLbl.ZIndex = 15
+    titleLbl.Parent = card
+
+    local descLbl = Instance.new("TextLabel")
+    descLbl.Size = UDim2.new(1, -112, 0, 20)
+    descLbl.Position = UDim2.new(0, 12, 0, 32)
+    descLbl.BackgroundTransparency = 1
+    descLbl.Text = subText
+    descLbl.TextColor3 = Color3.fromRGB(185, 190, 200)
+    descLbl.Font = Enum.Font.Gotham
+    descLbl.TextSize = 11
+    descLbl.TextXAlignment = Enum.TextXAlignment.Left
+    descLbl.ZIndex = 15
+    descLbl.Parent = card
+
+    local actionBtn = Instance.new("TextButton")
+    actionBtn.Size = UDim2.new(0, 90, 0, 36)
+    actionBtn.Position = UDim2.new(1, -100, 0.5, -18)
+    actionBtn.Font = Enum.Font.GothamBold
+    actionBtn.TextSize = 12
+    actionBtn.Text = btnText
+    actionBtn.ZIndex = 16
+    actionBtn.Parent = card
+    Instance.new("UICorner", actionBtn).CornerRadius = UDim.new(0, 9)
+    paintButton(actionBtn, false)
+
+    actionBtn.MouseButton1Click:Connect(function()
+        paintButton(actionBtn, true)
+        task.spawn(function()
+            handler()
+            task.wait(0.25)
+            paintButton(actionBtn, false)
+        end)
+    end)
+end
+
+local function makeInput(parent, tabName, labelText, subText, configKey)
+    local card = makeCardBase(parent, tabName)
+
+    local titleLbl = Instance.new("TextLabel")
+    titleLbl.Size = UDim2.new(1, -104, 0, 22)
+    titleLbl.Position = UDim2.new(0, 12, 0, 9)
+    titleLbl.BackgroundTransparency = 1
+    titleLbl.Text = labelText
+    titleLbl.TextColor3 = Color3.fromRGB(242, 244, 248)
+    titleLbl.Font = Enum.Font.GothamBold
+    titleLbl.TextSize = 13
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    titleLbl.ZIndex = 15
+    titleLbl.Parent = card
+
+    local descLbl = Instance.new("TextLabel")
+    descLbl.Size = UDim2.new(1, -104, 0, 20)
+    descLbl.Position = UDim2.new(0, 12, 0, 32)
+    descLbl.BackgroundTransparency = 1
+    descLbl.Text = subText
+    descLbl.TextColor3 = Color3.fromRGB(185, 190, 200)
+    descLbl.Font = Enum.Font.Gotham
+    descLbl.TextSize = 11
+    descLbl.TextXAlignment = Enum.TextXAlignment.Left
+    descLbl.ZIndex = 15
+    descLbl.Parent = card
+
+    local box = Instance.new("TextBox")
+    box.Size = UDim2.new(0, 82, 0, 36)
+    box.Position = UDim2.new(1, -92, 0.5, -18)
+    box.BackgroundColor3 = Color3.fromRGB(40, 44, 52)
+    box.Text = tostring(Config[configKey])
+    box.TextColor3 = Color3.fromRGB(242, 244, 248)
+    box.Font = Enum.Font.GothamBold
+    box.TextSize = 13
+    box.ClearTextOnFocus = false
+    box.ZIndex = 16
+    box.Parent = card
+    Instance.new("UICorner", box).CornerRadius = UDim.new(0, 9)
+
+    box.FocusLost:Connect(function()
+        local parsed = tonumber(box.Text)
+        if parsed then
+            Config[configKey] = parsed
+        else
+            box.Text = tostring(Config[configKey])
+        end
+    end)
+end
+
+local combatPage = makeTab("Combat")
+local espPage = makeTab("ESP")
+local farmPage = makeTab("Auto Farm")
+local charPage = makeTab("Character")
+local actionsPage = makeTab("Actions")
+local devPage = makeTab("Developer")
+
+makeSection(combatPage, "Combat", "Combat & Aim")
+makeToggle(combatPage, "Combat", "Aimbot", "Lock onto nearest Murderer", "Aimbot")
+makeAction(combatPage, "Combat", "TP Murderer", "Teleport near Murderer", "TP", function()
+    local hrp = getRoot()
+    local head = findNearestMurdererHead()
+    if hrp and head then
+        resetVelocity(hrp)
+        hrp.CFrame = head.CFrame * CFrame.new(0, 0, 4)
+        resetVelocity(hrp)
+    end
+end)
+makeAction(combatPage, "Combat", "Kill All", "Teleport and use tool", "Run", safeKillAll)
+
+makeSection(espPage, "ESP", "Player Highlights")
+makeToggle(espPage, "ESP", "Role ESP", "Green Innocent | Red Murderer | Blue Sheriff", "RoleESP", refreshESP)
+
+makeSection(farmPage, "Auto Farm", "Items & Coins")
+makeAction(farmPage, "Auto Farm", "Grab Gun", "Safe gun pickup", "Grab", safeGrabGun)
+makeToggle(farmPage, "Auto Farm", "Auto Coins", "Auto collect coins", "AutoCoins")
+
+makeSection(charPage, "Character", "Movement & Glitch")
+makeToggle(charPage, "Character", "Auto Double Jump", "Mid-air extra jump", "AutoDoubleJump")
+makeToggle(charPage, "Character", "Speed Glitch", "Jump speed boost", "SpeedGlitch")
+makeInput(charPage, "Character", "Glitch Power", "Speed glitch power", "GlitchPower")
+makeInput(charPage, "Character", "WalkSpeed", "Character walk speed", "WalkSpeed")
+makeInput(charPage, "Character", "JumpPower", "Character jump power", "JumpPower")
+
+makeSection(actionsPage, "Actions", "Quick Actions")
+makeAction(actionsPage, "Actions", "Grab Gun", "Safe gun pickup", "Grab", safeGrabGun)
+makeAction(actionsPage, "Actions", "Kill All", "Attack players safely", "Run", safeKillAll)
+makeAction(actionsPage, "Actions", "TP Murderer", "Teleport near Murderer", "TP", function()
+    local hrp = getRoot()
+    local head = findNearestMurdererHead()
+    if hrp and head then
+        resetVelocity(hrp)
+        hrp.CFrame = head.CFrame * CFrame.new(0, 0, 4)
+        resetVelocity(hrp)
+    end
+end)
+
+makeSection(devPage, "Developer", "Developer Info")
+makeInfoCard(devPage, "Developer", "Developer", "Jksar")
+makeInfoCard(devPage, "Developer", "TikTok", "trx0917")
+makeInfoCard(devPage, "Developer", "Robux Code", "87TcN4WURDpEs53")
+
+selectTab("Combat")
